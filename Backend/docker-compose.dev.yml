@@ -1,0 +1,15 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: wsegvp-redis-dev
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: wsegvp-mailpit-dev
+    ports:
+      - "1025:1025" # SMTP server (set SMTP_HOST=localhost, SMTP_PORT=1025, SMTP_USE_TLS=false)
+      - "8025:8025" # Web UI inbox (http://localhost:8025)
+    restart: unless-stopped

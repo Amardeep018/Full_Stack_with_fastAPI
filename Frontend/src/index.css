@@ -1,0 +1,632 @@
+
+@import url("https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&display=swap");
+
+@import "tailwindcss";
+
+:root {
+  font-family: "DM Sans", sans-serif;
+  color: #211f1a;
+  background: #292e2d;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.auth-shell {
+  min-height: 100vh;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 36px;
+  background: #292e2d;
+}
+
+.auth-card {
+  width: min(100%, 1450px);
+  min-height: 790px;
+  display: grid;
+  grid-template-columns: 1fr 1.12fr;
+  gap: 12px;
+  padding: 15px;
+  background: #fff;
+  border-radius: 25px;
+  box-shadow: 0 25px 80px rgba(0, 0, 0, 0.15);
+}
+
+/* Left image panel */
+
+.auth-visual {
+  position: relative;
+  min-height: 760px;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  border-radius: 17px;
+  background-image: url("https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=1400&q=85");
+  background-size: cover;
+  background-position: center;
+  color: #fff;
+}
+
+.visual-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.12) 0%,
+    rgba(0, 0, 0, 0.08) 35%,
+    rgba(0, 0, 0, 0.78) 100%
+  );
+}
+
+.visual-content {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 36px;
+}
+
+.visual-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 23px;
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+
+.visual-caption {
+  padding: 0 12px 34px;
+  text-align: center;
+}
+
+.visual-eyebrow {
+  margin-bottom: 15px;
+  color: #e7d3ad;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 3px;
+}
+
+.visual-caption h1 {
+  margin: 0;
+  font-family: "Cormorant Garamond", serif;
+  font-size: clamp(38px, 4vw, 58px);
+  font-weight: 500;
+  line-height: 1.08;
+  letter-spacing: 0.2px;
+}
+
+.visual-description {
+  max-width: 470px;
+  margin: 18px auto 0;
+  color: rgba(255, 255, 255, 0.88);
+  font-family: "Cormorant Garamond", serif;
+  font-size: 18px;
+  line-height: 1.5;
+}
+
+.visual-controls {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 38px;
+  margin-top: 48px;
+}
+
+.visual-controls button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: #fff;
+  background: transparent;
+  border: 0;
+}
+
+.visual-controls button:disabled {
+  cursor: default;
+  opacity: 0.8;
+}
+
+.visual-dots {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.visual-dots span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.5);
+}
+
+.visual-dots span.active {
+  width: 9px;
+  height: 9px;
+  background: #fff;
+}
+
+/* Right authentication panel */
+
+.auth-panel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 32px 7% 25px;
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  margin-top: 3px;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+
+.brand-symbol {
+  display: grid;
+  place-items: center;
+}
+
+.auth-content {
+  width: 100%;
+  max-width: 525px;
+  margin: auto 0;
+}
+
+.auth-page-content {
+  width: 100%;
+}
+
+.auth-heading {
+  margin-bottom: 34px;
+  text-align: center;
+}
+
+.auth-heading h2 {
+  margin: 0;
+  color: #171510;
+  font-family: "Cormorant Garamond", serif;
+  font-size: clamp(38px, 4vw, 49px);
+  font-weight: 600;
+  line-height: 1.15;
+}
+
+.auth-heading p {
+  margin: 12px 0 0;
+  color: #96928b;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 16px;
+  letter-spacing: 0.4px;
+  line-height: 1.5;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 17px;
+}
+
+.form-field {
+  width: 100%;
+}
+
+.form-field > label {
+  display: block;
+  margin-bottom: 8px;
+  color: #292720;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.input-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 51px;
+  border: 1px solid #aaa9a5;
+  border-radius: 8px;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.input-wrapper:focus-within {
+  border-color: #8b754c;
+  box-shadow: 0 0 0 3px rgba(197, 164, 109, 0.12);
+}
+
+.input-wrapper.input-error {
+  border-color: #c75b5b;
+}
+
+.input-icon {
+  flex-shrink: 0;
+  margin-left: 16px;
+  color: #777873;
+}
+
+.input-wrapper input {
+  width: 100%;
+  height: 100%;
+  padding: 0 15px;
+  color: #24221e;
+  background: transparent;
+  border: 0;
+  outline: none;
+  font-size: 13px;
+}
+
+.input-wrapper input::placeholder {
+  color: #99958e;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 14px;
+  letter-spacing: 0.4px;
+}
+
+.password-toggle {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  margin-right: 14px;
+  padding: 4px;
+  color: #777873;
+  background: transparent;
+  border: 0;
+}
+
+.field-error {
+  margin: 6px 0 0;
+  color: #bd4545;
+  font-size: 12px;
+}
+
+.form-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 2px 0 3px;
+}
+
+.remember-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #33312d;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.remember-option input {
+  width: 14px;
+  height: 14px;
+  accent-color: #241b0c;
+}
+
+.text-link {
+  color: #29251d;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.text-link:hover,
+.account-prompt button:hover {
+  text-decoration: underline;
+}
+
+.primary-button {
+  min-height: 51px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 12px 18px;
+  color: #fff;
+  background: #171308;
+  border: 1px solid #171308;
+  border-radius: 8px;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 17px;
+  font-weight: 600;
+  transition: background 0.2s, transform 0.2s;
+}
+
+.primary-button:hover {
+  background: #302715;
+}
+
+.primary-button:active {
+  transform: scale(0.99);
+}
+
+.primary-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.social-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 27px 0 19px;
+}
+
+.social-divider span {
+  flex: 1;
+  height: 1px;
+  background: #c9c6c0;
+}
+
+.social-divider p {
+  color: #514e47;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.social-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.social-grid button {
+  min-height: 46px;
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 15px;
+  color: #292720;
+  background: #fff;
+  border: 1px solid #c9c6c0;
+  border-radius: 8px;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.social-grid button:hover {
+  background: #faf8f3;
+  border-color: #a18a60;
+}
+
+.social-grid button span {
+  flex: 1;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.google-icon {
+  color: #4285f4;
+}
+
+.facebook-icon {
+  color: #1877f2;
+}
+
+.apple-icon {
+  color: #111;
+}
+
+.instagram-icon {
+  color: #c13584;
+}
+
+.account-prompt {
+  margin: 65px 0 4px;
+  color: #96928b;
+  text-align: center;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 14px;
+}
+
+.account-prompt button {
+  padding: 0;
+  color: #211f1a;
+  background: none;
+  border: 0;
+  font-family: inherit;
+  font-weight: 600;
+}
+
+.auth-footer {
+  margin-top: 28px;
+  color: #aaa69e;
+  text-align: center;
+  font-size: 10px;
+  letter-spacing: 0.3px;
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 35px;
+  color: #77736c;
+  font-size: 13px;
+}
+
+.back-link:hover {
+  color: #171308;
+}
+
+.form-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 18px;
+  padding: 12px;
+  color: #705b36;
+  background: #f7f2e8;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.form-notice svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* Responsive layout */
+
+@media (max-width: 1000px) {
+  .auth-shell {
+    padding: 22px;
+  }
+
+  .auth-card {
+    grid-template-columns: 0.9fr 1.1fr;
+    min-height: 700px;
+  }
+
+  .auth-visual {
+    min-height: 670px;
+  }
+
+  .visual-content {
+    padding: 25px;
+  }
+
+  .auth-panel {
+    padding-right: 5%;
+    padding-left: 5%;
+  }
+
+  .account-prompt {
+    margin-top: 40px;
+  }
+}
+
+@media (max-width: 760px) {
+  .auth-shell {
+    padding: 14px;
+  }
+
+  .auth-card {
+    display: flex;
+    flex-direction: column;
+    min-height: auto;
+    padding: 10px;
+    border-radius: 18px;
+  }
+
+  .auth-visual {
+    min-height: 280px;
+    border-radius: 12px;
+    background-position: center 45%;
+  }
+
+  .visual-content {
+    min-height: 280px;
+    padding: 20px;
+  }
+
+  .visual-brand {
+    font-size: 18px;
+  }
+
+  .visual-caption {
+    padding: 20px 5px 5px;
+  }
+
+  .visual-caption h1 {
+    font-size: 34px;
+  }
+
+  .visual-description {
+    margin-top: 10px;
+    font-size: 15px;
+  }
+
+  .visual-controls {
+    margin-top: 17px;
+  }
+
+  .auth-panel {
+    padding: 26px 18px 18px;
+  }
+
+  .auth-brand {
+    margin-bottom: 35px;
+  }
+
+  .auth-content {
+    margin: 0;
+  }
+
+  .auth-heading h2 {
+    font-size: 38px;
+  }
+
+  .account-prompt {
+    margin-top: 35px;
+  }
+
+  .auth-footer {
+    margin-top: 30px;
+  }
+}
+
+@media (max-width: 420px) {
+  .auth-shell {
+    padding: 8px;
+  }
+
+  .auth-panel {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+
+  .social-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .social-grid button {
+    min-height: 44px;
+  }
+
+  .form-options {
+    align-items: flex-start;
+  }
+}
