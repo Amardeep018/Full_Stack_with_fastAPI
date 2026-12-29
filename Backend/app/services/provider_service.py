@@ -16,6 +16,7 @@ from app.models.provider_application import ProviderApplication
 from app.models.role import Role
 from app.models.saved_vendor import SavedVendor
 from app.models.service import Service
+from app.models.service_resource import ServiceResource
 from app.models.user import User
 from app.models.vendor_profile import VendorProfile
 from app.services.activity_service import (
@@ -27,6 +28,12 @@ from app.services.otp_service import (
     OtpError,
     issue_otp_challenge,
     verify_otp_challenge,
+)
+from app.services.resource_service import (
+    ensure_default_resource,
+    lock_provider_resources_for_service,
+    sync_service_resources,
+    validate_active_or_existing_resources,
 )
 
 
@@ -285,25 +292,30 @@ def review_provider_application(
     decision: str,
     rejection_reason: str | None = None,
 ) -> ProviderApplication:
-    application = db.get(ProviderApplication, application_id)
-    if application is None:
-        raise LookupError("Provider application not found")
-
-    if application.status != "pending":
-        raise ValueError(f"Application has already been {application.status}")
-
-    if decision == "approved" and not application.email_verified:
-        raise ValueError(
-            "Cannot approve a provider application before its email address is verified."
-        )
-
-    now = datetime.now(timezone.utc)
-    application.status = decision
-    application.reviewed_by = reviewer_id
-    application.reviewed_at = now
-    application.rejection_reason = rejection_reason.strip() if rejection_reason else None
-
     try:
+        application = db.scalar(
+            select(ProviderApplication)
+            .where(ProviderApplication.id == application_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if application is None:
+            raise LookupError("Provider application not found")
+
+        if application.status != "pending":
+            raise ValueError(f"Application has already been {application.status}")
+
+        if decision == "approved" and not application.email_verified:
+            raise ValueError(
+                "Cannot approve a provider application before its email address is verified."
+            )
+
+        now = datetime.now(timezone.utc)
+        application.status = decision
+        application.reviewed_by = reviewer_id
+        application.reviewed_at = now
+        application.rejection_reason = rejection_reason.strip() if rejection_reason else None
+
         provider_profile_id: UUID | None = None
 
         if decision == "approved":
@@ -364,8 +376,10 @@ def review_provider_application(
                 )
                 db.add(profile)
                 db.flush()
+                ensure_default_resource(db, profile)
                 provider_profile_id = profile.id
             else:
+                ensure_default_resource(db, existing_profile)
                 provider_profile_id = existing_profile.id
 
             if linked_user is not None:
@@ -487,6 +501,16 @@ def list_saved_vendors(db: Session, user_id: UUID) -> list[VendorProfile]:
     )
 
 
+def list_provider_services(db: Session, provider_id: UUID) -> list[Service]:
+    return list(
+        db.scalars(
+            select(Service)
+            .where(Service.provider_id == provider_id)
+            .order_by(Service.created_at.desc())
+        ).all()
+    )
+
+
 def create_service(
     db: Session,
     *,
@@ -495,25 +519,61 @@ def create_service(
     category: str,
     description: str | None,
     price: Decimal,
+    duration_minutes: int | None = None,
+    resource_ids: list[UUID] | None = None,
 ) -> Service:
-    service = Service(
-        provider_id=provider.id,
-        title=title.strip(),
-        category=category,
-        description=description.strip() if description else None,
-        price=price,
-        is_active=True,
-    )
     try:
+        # Global lock order: vendor_profiles (FOR SHARE) -> provider_resources (FOR SHARE, id ASC) -> services
+        locked_provider = db.scalar(
+            select(VendorProfile)
+            .where(VendorProfile.id == provider.id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+        if locked_provider is None:
+            raise LookupError("Vendor profile not found")
+
+        validated_ids: list[UUID] = []
+        if resource_ids:
+            locked_resources = lock_provider_resources_for_service(
+                db,
+                provider_id=locked_provider.id,
+                requested_resource_ids=resource_ids,
+            )
+            validated_ids = validate_active_or_existing_resources(
+                locked_resources,
+                existing_resource_ids=set(),
+            )
+
+        service = Service(
+            provider_id=locked_provider.id,
+            title=title.strip(),
+            category=category,
+            description=description.strip() if description else None,
+            price=price,
+            duration_minutes=duration_minutes,
+            is_active=True,
+        )
         db.add(service)
         db.flush()
+
+        if validated_ids:
+            sync_service_resources(
+                db,
+                provider_id=locked_provider.id,
+                service=service,
+                requested_resource_ids=validated_ids,
+                existing_resource_ids=set(),
+                already_validated_ids=validated_ids,
+            )
+
         log_activity(
             db,
             action_type="service_created",
             title="New service listed",
-            description=f"{provider.business_name} added service '{service.title}'.",
-            actor_id=provider.user_id,
-            provider_id=provider.id,
+            description=f"{locked_provider.business_name} added service '{service.title}'.",
+            actor_id=locked_provider.user_id,
+            provider_id=locked_provider.id,
             entity_type="service",
             entity_id=service.id,
         )
@@ -531,14 +591,127 @@ def update_service(
     service: Service,
     updates: dict,
 ) -> Service:
-    for key, value in updates.items():
-        if value is not None:
-            setattr(service, key, value)
-    db.commit()
-    db.refresh(service)
-    return service
+    resource_ids_provided = "resource_ids" in updates
+    requested_resource_ids = updates.pop("resource_ids", None)
+
+    try:
+        # Global lock order: vendor_profiles (FOR SHARE) -> provider_resources (FOR SHARE, id ASC)
+        # -> services (FOR UPDATE) -> read/write service_resources
+        db.scalar(
+            select(VendorProfile)
+            .where(VendorProfile.id == service.provider_id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+
+        locked_resources = None
+        if resource_ids_provided:
+            locked_resources = lock_provider_resources_for_service(
+                db,
+                provider_id=service.provider_id,
+                requested_resource_ids=requested_resource_ids or [],
+            )
+
+        locked_service = db.scalar(
+            select(Service)
+            .where(Service.id == service.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if locked_service is None:
+            raise LookupError("Service not found")
+
+        if locked_resources is not None:
+            # Read FRESH assignments AFTER holding services FOR UPDATE
+            fresh_existing_ids = set(
+                db.scalars(
+                    select(ServiceResource.resource_id).where(
+                        ServiceResource.service_id == locked_service.id
+                    )
+                ).all()
+            )
+            validated_ids = validate_active_or_existing_resources(
+                locked_resources,
+                existing_resource_ids=fresh_existing_ids,
+            )
+            sync_service_resources(
+                db,
+                provider_id=locked_service.provider_id,
+                service=locked_service,
+                requested_resource_ids=validated_ids,
+                existing_resource_ids=fresh_existing_ids,
+                already_validated_ids=validated_ids,
+            )
+
+        for key, value in updates.items():
+            if key in ("description", "duration_minutes"):
+                if key == "description":
+                    setattr(locked_service, key, value.strip() if value else None)
+                else:
+                    setattr(locked_service, key, value)
+            elif value is not None:
+                setattr(
+                    locked_service,
+                    key,
+                    value.strip() if isinstance(value, str) else value,
+                )
+
+        db.commit()
+        db.refresh(locked_service)
+        return locked_service
+    except Exception:
+        db.rollback()
+        raise
 
 
-def delete_service(db: Session, *, service: Service) -> None:
-    db.delete(service)
-    db.commit()
+def delete_service(
+    db: Session,
+    *,
+    service: Service,
+    actor_id: UUID | None = None,
+) -> None:
+    try:
+        # Global lock order: vendor_profiles (FOR SHARE) -> services (FOR UPDATE)
+        locked_provider = db.scalar(
+            select(VendorProfile)
+            .where(VendorProfile.id == service.provider_id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+        locked_service = db.scalar(
+            select(Service)
+            .where(Service.id == service.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if locked_service is None:
+            raise LookupError("Service not found")
+
+        service_id = locked_service.id
+        service_title = locked_service.title
+        provider_id = locked_service.provider_id
+        business_name = locked_provider.business_name if locked_provider else "Provider"
+        effective_actor = (
+            actor_id
+            if actor_id is not None
+            else (locked_provider.user_id if locked_provider else None)
+        )
+
+        # Booking history preserved via ON DELETE SET NULL (service_id)
+        db.delete(locked_service)
+        db.flush()
+
+        log_activity(
+            db,
+            action_type="service_deleted",
+            title="Service deleted",
+            description=f"{business_name} deleted service '{service_title}'.",
+            actor_id=effective_actor,
+            provider_id=provider_id,
+            entity_type="service",
+            entity_id=service_id,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise

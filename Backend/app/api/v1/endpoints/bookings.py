@@ -1,13 +1,18 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_user_role_names
-from app.core.constants import ROLE_MODERATOR, ROLE_SUPER_ADMIN
+from app.core.constants import (
+    BOOKING_STATUS_LABELS,
+    ROLE_MODERATOR,
+    ROLE_SUPER_ADMIN,
+)
 from app.database.session import get_db
 from app.models.booking import Booking
 from app.models.event import Event
+from app.models.provider_resource import ProviderResource
 from app.models.service import Service
 from app.models.user import User
 from app.models.vendor_profile import VendorProfile
@@ -17,9 +22,13 @@ from app.schemas.booking import (
     BookingStatusUpdate,
 )
 from app.services.event_booking_service import (
-    create_booking,
     list_bookings_for_user,
     update_booking_status,
+)
+from app.services.slot_booking_service import (
+    BookingServiceError,
+    create_slot_booking_idempotent,
+    to_utc_datetime,
 )
 
 
@@ -32,6 +41,7 @@ router = APIRouter(
 def _serialize_booking(db: Session, booking: Booking) -> BookingResponse:
     customer = db.get(User, booking.user_id)
     provider = db.get(VendorProfile, booking.provider_id)
+    resource = db.get(ProviderResource, booking.resource_id) if booking.resource_id else None
     event = db.get(Event, booking.event_id) if booking.event_id else None
     service = db.get(Service, booking.service_id) if booking.service_id else None
 
@@ -45,29 +55,39 @@ def _serialize_booking(db: Session, booking: Booking) -> BookingResponse:
         ),
         provider_id=str(booking.provider_id),
         provider_name=provider.business_name if provider else None,
+        resource_id=str(booking.resource_id) if booking.resource_id else None,
+        resource_name=resource.name if resource else None,
         event_id=str(booking.event_id) if booking.event_id else None,
         event_title=event.title if event else None,
         service_id=str(booking.service_id) if booking.service_id else None,
         service_title=service.title if service else None,
         booking_date=booking.booking_date,
+        slot_start=to_utc_datetime(booking.slot_start),
+        slot_end=to_utc_datetime(booking.slot_end),
         amount=float(booking.amount or 0),
         status=booking.status,
+        status_label=BOOKING_STATUS_LABELS.get(booking.status, booking.status.upper()),
         notes=booking.notes,
-        created_at=booking.created_at,
-        updated_at=booking.updated_at,
+        created_at=to_utc_datetime(booking.created_at),
+        updated_at=to_utc_datetime(booking.updated_at),
     )
 
 
-def _parse_optional_uuid(value: str | None, field_name: str) -> UUID | None:
-    if not value:
-        return None
+def _parse_uuid(value: str, field_name: str) -> UUID:
     try:
         return UUID(value)
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid {field_name} format",
+            headers={"X-Error-Code": "invalid_uuid"},
         )
+
+
+def _parse_optional_uuid(value: str | None, field_name: str) -> UUID | None:
+    if not value:
+        return None
+    return _parse_uuid(value, field_name)
 
 
 @router.get("", response_model=list[BookingResponse])
@@ -89,31 +109,41 @@ def get_bookings(
 @router.post("", response_model=BookingResponse, status_code=status.HTTP_201_CREATED)
 def add_booking(
     payload: BookingCreate,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    provider_uuid = _parse_optional_uuid(payload.provider_id, "providerId")
+    provider_uuid = _parse_uuid(payload.provider_id, "providerId")
+    service_uuid = _parse_uuid(payload.service_id, "serviceId")
+    resource_uuid = _parse_uuid(payload.resource_id, "resourceId")
     event_uuid = _parse_optional_uuid(payload.event_id, "eventId")
-    service_uuid = _parse_optional_uuid(payload.service_id, "serviceId")
 
     try:
-        booking = create_booking(
+        body, status_code, is_replay = create_slot_booking_idempotent(
             db=db,
             user=current_user,
+            idempotency_key=idempotency_key,
             provider_id=provider_uuid,
-            event_id=event_uuid,
             service_id=service_uuid,
-            booking_date=payload.booking_date,
-            amount=payload.amount,
+            resource_id=resource_uuid,
+            event_id=event_uuid,
+            slot_start=payload.slot_start,
+            slot_end=payload.slot_end,
+            client_amount=payload.amount,
             notes=payload.notes,
         )
-    except LookupError as error:
+    except BookingServiceError as error:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
+            status_code=error.status_code,
+            detail=error.message,
+            headers={"X-Error-Code": error.code},
         )
 
-    return _serialize_booking(db, booking)
+    response.status_code = status_code
+    if is_replay:
+        response.headers["X-Idempotent-Replay"] = "true"
+    return body
 
 
 @router.get("/{booking_id}", response_model=BookingResponse)
@@ -162,15 +192,29 @@ def change_booking_status(
             actor_roles=roles,
             new_status=payload.status,
             notes=payload.notes,
+            reason=payload.reason,
+        )
+    except BookingServiceError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=error.message,
+            headers={"X-Error-Code": error.code},
+        )
+    except LookupError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
         )
     except PermissionError as error:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=str(error),
+            headers={"X-Error-Code": "forbidden_transition"},
         )
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(error),
+            headers={"X-Error-Code": "invalid_status_transition"},
         )
     return _serialize_booking(db, updated)

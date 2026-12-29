@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.client_ip import get_client_ip
 from app.core.config import settings
 from app.core.security import mask_email
 from app.database.session import get_db
@@ -39,7 +40,12 @@ from app.services.auth_service import (
     verify_registration_email,
 )
 from app.services.otp_service import OtpCooldownError, OtpError
-from app.services.rate_limit_service import RateLimitExceeded, rate_limiter
+from app.services.rate_limit_service import (
+    RateLimitExceeded,
+    RateLimitUnavailableError,
+    hash_rate_limit_identifier,
+    rate_limiter,
+)
 
 
 router = APIRouter(
@@ -48,11 +54,31 @@ router = APIRouter(
 )
 
 
-def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+def _check_rate_limit(key: str, max_requests: int, window_seconds: int) -> None:
+    try:
+        rate_limiter.check(
+            key,
+            max_requests=max_requests,
+            window_seconds=window_seconds,
+        )
+    except RateLimitExceeded as error:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(error),
+            headers={
+                "Retry-After": str(error.retry_after_seconds),
+                "X-Error-Code": "rate_limit_exceeded",
+            },
+        )
+    except RateLimitUnavailableError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+            headers={
+                "Retry-After": str(settings.redis_retry_cooldown_seconds),
+                "X-Error-Code": "rate_limiter_unavailable",
+            },
+        )
 
 
 def _set_refresh_cookie(response: Response, raw_token: str, expires_at: datetime) -> None:
@@ -91,25 +117,19 @@ def register(
     Register a new customer account and send a 6-digit email verification OTP.
     """
     normalized_email = str(payload.email).strip().lower()
-    client_ip = _client_ip(request)
+    client_ip = get_client_ip(request)
+    email_key = hash_rate_limit_identifier(normalized_email)
 
-    try:
-        rate_limiter.check(
-            f"otp_gen:ip:{client_ip}",
-            max_requests=settings.otp_generate_rate_limit * 2,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-        rate_limiter.check(
-            f"otp_gen:email:{normalized_email}",
-            max_requests=settings.otp_generate_rate_limit,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-    except RateLimitExceeded as error:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(error),
-            headers={"Retry-After": str(error.retry_after_seconds)},
-        )
+    _check_rate_limit(
+        f"otp_gen:ip:{client_ip}",
+        max_requests=settings.otp_generate_rate_limit * 2,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
+    _check_rate_limit(
+        f"otp_gen:email:{email_key}",
+        max_requests=settings.otp_generate_rate_limit,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
 
     try:
         user, email_sent = register_customer(
@@ -167,25 +187,19 @@ def verify_email(
     Verify a customer's 6-digit registration OTP and mark their email verified.
     """
     normalized_email = str(payload.email).strip().lower()
-    client_ip = _client_ip(request)
+    client_ip = get_client_ip(request)
+    email_key = hash_rate_limit_identifier(normalized_email)
 
-    try:
-        rate_limiter.check(
-            f"otp_verify:ip:{client_ip}",
-            max_requests=settings.otp_verify_rate_limit * 2,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-        rate_limiter.check(
-            f"otp_verify:email:{normalized_email}",
-            max_requests=settings.otp_verify_rate_limit,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-    except RateLimitExceeded as error:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(error),
-            headers={"Retry-After": str(error.retry_after_seconds)},
-        )
+    _check_rate_limit(
+        f"otp_verify:ip:{client_ip}",
+        max_requests=settings.otp_verify_rate_limit * 2,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
+    _check_rate_limit(
+        f"otp_verify:email:{email_key}",
+        max_requests=settings.otp_verify_rate_limit,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
 
     try:
         verify_registration_email(
@@ -219,25 +233,19 @@ def resend_verification(
     and enforces a 60-second cooldown on active unverified accounts.
     """
     normalized_email = str(payload.email).strip().lower()
-    client_ip = _client_ip(request)
+    client_ip = get_client_ip(request)
+    email_key = hash_rate_limit_identifier(normalized_email)
 
-    try:
-        rate_limiter.check(
-            f"otp_gen:ip:{client_ip}",
-            max_requests=settings.otp_generate_rate_limit * 2,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-        rate_limiter.check(
-            f"otp_gen:email:{normalized_email}",
-            max_requests=settings.otp_generate_rate_limit,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-    except RateLimitExceeded as error:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(error),
-            headers={"Retry-After": str(error.retry_after_seconds)},
-        )
+    _check_rate_limit(
+        f"otp_gen:ip:{client_ip}",
+        max_requests=settings.otp_generate_rate_limit * 2,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
+    _check_rate_limit(
+        f"otp_gen:email:{email_key}",
+        max_requests=settings.otp_generate_rate_limit,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
 
     try:
         resend_registration_otp(db=db, email=normalized_email)
@@ -264,16 +272,32 @@ def resend_verification(
 )
 def login(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ):
     """
     Authenticate user, set HttpOnly refresh cookie, and return access token + profile.
     """
+    normalized_email = str(payload.email).strip().lower()
+    client_ip = get_client_ip(request)
+    email_key = hash_rate_limit_identifier(normalized_email)
+
+    _check_rate_limit(
+        f"login:ip:{client_ip}",
+        max_requests=settings.login_ip_rate_limit,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
+    _check_rate_limit(
+        f"login:email:{email_key}",
+        max_requests=settings.login_email_rate_limit,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
+
     try:
         access_token, refresh_token, refresh_expires_at, profile = login_user(
             db=db,
-            email=str(payload.email),
+            email=normalized_email,
             password=payload.password,
             remember_me=payload.remember_me,
         )
@@ -315,6 +339,13 @@ def refresh_session(
     """
     Rotate HttpOnly refresh token cookie and issue a fresh JWT access token.
     """
+    client_ip = get_client_ip(request)
+    _check_rate_limit(
+        f"refresh:ip:{client_ip}",
+        max_requests=settings.refresh_ip_rate_limit,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
+
     raw_token = request.cookies.get(settings.refresh_cookie_name)
     if not raw_token:
         raise HTTPException(
@@ -454,12 +485,28 @@ def change_password(
 )
 def forgot_password(
     payload: ForgotPasswordRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Initiate a password reset flow. Always returns a generic response to avoid email enumeration.
     """
-    request_password_reset(db=db, email=str(payload.email))
+    normalized_email = str(payload.email).strip().lower()
+    client_ip = get_client_ip(request)
+    email_key = hash_rate_limit_identifier(normalized_email)
+
+    _check_rate_limit(
+        f"forgot_pw:ip:{client_ip}",
+        max_requests=settings.forgot_password_ip_rate_limit,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
+    _check_rate_limit(
+        f"forgot_pw:email:{email_key}",
+        max_requests=settings.forgot_password_email_rate_limit,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
+
+    request_password_reset(db=db, email=normalized_email)
     return MessageResponse(
         message="If an account exists with this email, a password reset link has been sent."
     )
@@ -471,11 +518,26 @@ def forgot_password(
 )
 def reset_password(
     payload: ResetPasswordRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Complete password reset using a valid single-use reset token.
     """
+    client_ip = get_client_ip(request)
+    token_key = hash_rate_limit_identifier(payload.token)
+
+    _check_rate_limit(
+        f"reset_pw:ip:{client_ip}",
+        max_requests=settings.reset_password_ip_rate_limit,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
+    _check_rate_limit(
+        f"reset_pw:token:{token_key}",
+        max_requests=settings.reset_password_token_rate_limit,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
+
     try:
         reset_password_with_token(
             db=db,

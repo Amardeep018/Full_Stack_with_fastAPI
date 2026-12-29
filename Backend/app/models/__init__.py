@@ -17,9 +17,14 @@ from app.models.associations import (
 # Platform models
 from app.models.provider_application import ProviderApplication
 from app.models.vendor_profile import VendorProfile
+from app.models.provider_resource import ProviderResource
 from app.models.service import Service
+from app.models.service_resource import ServiceResource
+from app.models.resource_operating_hour import ResourceOperatingHour
+from app.models.resource_blackout_date import ResourceBlackoutDate
 from app.models.event import Event
 from app.models.booking import Booking
+from app.models.idempotency_key import IdempotencyKey
 from app.models.saved_vendor import SavedVendor
 from app.models.review import Review
 from app.models.reported_issue import ReportedIssue
@@ -38,9 +43,14 @@ __all__ = [
     "role_permissions",
     "ProviderApplication",
     "VendorProfile",
+    "ProviderResource",
     "Service",
+    "ServiceResource",
+    "ResourceOperatingHour",
+    "ResourceBlackoutDate",
     "Event",
     "Booking",
+    "IdempotencyKey",
     "SavedVendor",
     "Review",
     "ReportedIssue",

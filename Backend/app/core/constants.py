@@ -32,7 +32,20 @@ SERVICE_CATEGORIES = (
 # Workflow statuses
 APPLICATION_STATUSES = ("pending", "approved", "rejected")
 EVENT_STATUSES = ("planning", "confirmed", "completed", "cancelled")
-BOOKING_STATUSES = ("pending", "confirmed", "completed", "cancelled")
+BOOKING_STATUSES = (
+    "pending",
+    "confirmed",
+    "in_progress",
+    "completed",
+    "cancelled",
+)
+BOOKING_STATUS_LABELS = {
+    "pending": "REQUESTED",
+    "confirmed": "CONFIRMED",
+    "in_progress": "IN_PROGRESS",
+    "completed": "COMPLETED",
+    "cancelled": "CANCELLED",
+}
 ISSUE_STATUSES = ("open", "investigating", "resolved", "dismissed")
 
 # OTP verification purposes
@@ -43,9 +56,12 @@ OTP_PURPOSES = (
     OTP_PURPOSE_PROVIDER_EMAIL,
 )
 
+BOOKING_EARLY_START_MINUTES = 15
+
 ALLOWED_BOOKING_TRANSITIONS = {
     "pending": {"confirmed", "cancelled"},
-    "confirmed": {"completed", "cancelled"},
+    "confirmed": {"in_progress", "cancelled"},
+    "in_progress": {"completed", "cancelled"},
     "completed": set(),
     "cancelled": set(),
 }

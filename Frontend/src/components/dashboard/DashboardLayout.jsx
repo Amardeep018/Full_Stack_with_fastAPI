@@ -14,6 +14,8 @@ function DashboardLayout() {
     name: "User",
     email: "",
     role: "End User",
+    role_key: "end_user",
+    roles: ["end_user"],
   };
 
   const handleLogout = async () => {
@@ -25,6 +27,8 @@ function DashboardLayout() {
     <div className="flex min-h-screen bg-gray-50">
       <DashboardSidebar
         role={activeUser.role}
+        roleKey={activeUser.role_key}
+        roles={activeUser.roles}
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
       />

@@ -122,6 +122,23 @@ function FormInput({
   );
 }
 
+const AUTH_REDIRECT_BLOCKLIST = new Set([
+  "/login",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
+]);
+
+function resolveRedirectPath(from) {
+  if (!from || typeof from !== "object") return "/dashboard";
+  const pathname = typeof from.pathname === "string" ? from.pathname : "";
+  if (!pathname.startsWith("/") || pathname.startsWith("//")) return "/dashboard";
+  if (AUTH_REDIRECT_BLOCKLIST.has(pathname)) return "/dashboard";
+  const search = typeof from.search === "string" ? from.search : "";
+  const hash = typeof from.hash === "string" ? from.hash : "";
+  return `${pathname}${search}${hash}`;
+}
+
 function LoginPage() {
   const location = useLocation();
   return <LoginPageContent key={location.pathname} location={location} />;
@@ -164,8 +181,10 @@ function LoginPageContent({ location }) {
     },
   });
 
+  const redirectPath = resolveRedirectPath(location.state?.from);
+
   if (!loading && isAuthenticated && !isForgotPage && !isResetPage) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to={redirectPath} replace />;
   }
 
   const onSubmit = async (formData) => {
@@ -212,7 +231,6 @@ function LoginPageContent({ location }) {
         rememberMe,
       });
 
-      const redirectPath = location.state?.from?.pathname || "/dashboard";
       navigate(redirectPath, { replace: true });
     } catch (error) {
       const code = error?.response?.headers?.["x-error-code"];

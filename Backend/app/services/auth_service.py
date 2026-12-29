@@ -338,7 +338,10 @@ def rotate_refresh_session(
     now = datetime.now(timezone.utc)
 
     existing_session = db.scalar(
-        select(RefreshSession).where(RefreshSession.token_hash == token_hash)
+        select(RefreshSession)
+        .where(RefreshSession.token_hash == token_hash)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if existing_session is None:
         raise ValueError("Invalid refresh session")
@@ -465,9 +468,10 @@ def reset_password_with_token(
     now = datetime.now(timezone.utc)
 
     record = db.scalar(
-        select(PasswordResetToken).where(
-            PasswordResetToken.token_hash == token_hash
-        )
+        select(PasswordResetToken)
+        .where(PasswordResetToken.token_hash == token_hash)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if record is None or record.used_at is not None:
         raise ValueError("Invalid or already used password reset token")

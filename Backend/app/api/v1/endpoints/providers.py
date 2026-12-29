@@ -1,3 +1,4 @@
+from datetime import date, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -10,6 +11,7 @@ from app.api.deps import (
     get_user_role_names,
     require_roles,
 )
+from app.core.client_ip import get_client_ip
 from app.core.config import settings
 from app.core.constants import (
     ROLE_MODERATOR,
@@ -20,23 +22,36 @@ from app.core.constants import (
 from app.core.security import mask_email
 from app.database.session import get_db
 from app.models.provider_application import ProviderApplication
+from app.models.provider_resource import ProviderResource
+from app.models.resource_blackout_date import ResourceBlackoutDate
+from app.models.resource_operating_hour import ResourceOperatingHour
 from app.models.review import Review
 from app.models.saved_vendor import SavedVendor
 from app.models.service import Service
 from app.models.user import User
 from app.models.vendor_profile import VendorProfile
 from app.schemas.auth import MessageResponse
-from app.schemas.booking import ReviewCreate, ReviewResponse
+from app.schemas.booking import ReviewCreate, ReviewResponse, ServiceSlotsResponse
 from app.schemas.provider import (
+    BlackoutDateCreate,
+    BlackoutDateResponse,
+    OperatingHourResponse,
     PaginatedProviderApplicationsResponse,
     PaginatedVendorsResponse,
     ProviderApplicationCreate,
     ProviderApplicationResponse,
     ProviderApplicationReviewRequest,
     ProviderCategoriesResponse,
+    ProviderProfileUpdate,
     ProviderResendOtpRequest,
     ProviderResendOtpResponse,
+    ProviderResourceCreate,
+    ProviderResourceResponse,
+    ProviderResourceUpdate,
     ProviderVerifyEmailRequest,
+    PublicServiceResponse,
+    ResourceAvailabilityResponse,
+    ResourceAvailabilityUpdate,
     ServiceCreate,
     ServiceResponse,
     ServiceUpdate,
@@ -49,6 +64,7 @@ from app.services.provider_service import (
     delete_service,
     get_provider_profile_by_user,
     list_provider_applications,
+    list_provider_services,
     list_saved_vendors,
     list_vendors,
     resend_provider_verification_otp,
@@ -59,7 +75,30 @@ from app.services.provider_service import (
     update_service,
     verify_provider_application_email,
 )
-from app.services.rate_limit_service import RateLimitExceeded, rate_limiter
+from app.services.rate_limit_service import (
+    RateLimitExceeded,
+    RateLimitUnavailableError,
+    hash_rate_limit_identifier,
+    rate_limiter,
+)
+from app.services.resource_service import (
+    ResourceServiceError,
+    create_provider_resource,
+    create_resource_blackout,
+    delete_resource_blackout,
+    get_provider_resource_detail,
+    get_resource_availability,
+    get_service_resource_map,
+    list_provider_resources,
+    list_resource_blackouts,
+    replace_resource_availability,
+    update_provider_resource,
+    update_provider_timezone,
+)
+from app.services.slot_booking_service import (
+    BookingServiceError,
+    get_available_slots_for_service,
+)
 
 
 router = APIRouter(
@@ -68,11 +107,31 @@ router = APIRouter(
 )
 
 
-def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+def _check_rate_limit(key: str, max_requests: int, window_seconds: int) -> None:
+    try:
+        rate_limiter.check(
+            key,
+            max_requests=max_requests,
+            window_seconds=window_seconds,
+        )
+    except RateLimitExceeded as error:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(error),
+            headers={
+                "Retry-After": str(error.retry_after_seconds),
+                "X-Error-Code": "rate_limit_exceeded",
+            },
+        )
+    except RateLimitUnavailableError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+            headers={
+                "Retry-After": str(settings.redis_retry_cooldown_seconds),
+                "X-Error-Code": "rate_limiter_unavailable",
+            },
+        )
 
 
 def _serialize_application(
@@ -128,6 +187,7 @@ def _serialize_vendor(
         service_category=vendor.service_category,
         business_location=vendor.business_location,
         business_description=vendor.business_description,
+        timezone=vendor.timezone,
         rating_avg=float(vendor.rating_avg or 0),
         rating_count=int(vendor.rating_count or 0),
         is_active=vendor.is_active,
@@ -136,7 +196,69 @@ def _serialize_vendor(
     )
 
 
-def _serialize_service(service: Service) -> ServiceResponse:
+def _serialize_resource(
+    resource: ProviderResource,
+    *,
+    linked_service_count: int = 0,
+    active_operating_days: int = 0,
+) -> ProviderResourceResponse:
+    return ProviderResourceResponse(
+        id=str(resource.id),
+        provider_id=str(resource.provider_id),
+        name=resource.name,
+        resource_type=resource.resource_type,
+        description=resource.description,
+        slot_interval_minutes=resource.slot_interval_minutes,
+        is_default=resource.is_default,
+        is_active=resource.is_active,
+        linked_service_count=linked_service_count,
+        active_operating_days=active_operating_days,
+        created_at=resource.created_at,
+        updated_at=resource.updated_at,
+    )
+
+
+def _serialize_operating_hour(row: ResourceOperatingHour) -> OperatingHourResponse:
+    return OperatingHourResponse(
+        id=str(row.id),
+        day_of_week=row.day_of_week,
+        open_time=row.open_time.strftime("%H:%M:%S"),
+        close_time=row.close_time.strftime("%H:%M:%S"),
+        spans_midnight=row.spans_midnight,
+        is_active=row.is_active,
+    )
+
+
+def _to_utc_datetime(value):
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc)
+    return value.replace(tzinfo=timezone.utc)
+
+
+def _serialize_blackout(row: ResourceBlackoutDate) -> BlackoutDateResponse:
+    return BlackoutDateResponse(
+        id=str(row.id),
+        resource_id=str(row.resource_id),
+        blackout_start=_to_utc_datetime(row.blackout_start),
+        blackout_end=_to_utc_datetime(row.blackout_end),
+        reason=row.reason,
+        created_at=_to_utc_datetime(row.created_at),
+    )
+
+
+def _serialize_service(
+    service: Service,
+    *,
+    resource_ids: list[UUID] | None = None,
+    has_active_resource: bool = False,
+) -> ServiceResponse:
+    resolved_ids = [str(rid) for rid in (resource_ids or [])]
+    is_bookable = bool(
+        service.is_active
+        and service.duration_minutes is not None
+        and service.duration_minutes > 0
+        and has_active_resource
+    )
     return ServiceResponse(
         id=str(service.id),
         provider_id=str(service.provider_id),
@@ -144,9 +266,36 @@ def _serialize_service(service: Service) -> ServiceResponse:
         category=service.category,
         description=service.description,
         price=float(service.price),
+        duration_minutes=service.duration_minutes,
+        resource_ids=resolved_ids,
+        is_bookable=is_bookable,
         is_active=service.is_active,
-        created_at=service.created_at,
-        updated_at=service.updated_at,
+        created_at=_to_utc_datetime(service.created_at),
+        updated_at=_to_utc_datetime(service.updated_at),
+    )
+
+
+def _serialize_services(db: Session, services: list[Service]) -> list[ServiceResponse]:
+    if not services:
+        return []
+    resource_map, has_active_map = get_service_resource_map(
+        db, [s.id for s in services]
+    )
+    return [
+        _serialize_service(
+            s,
+            resource_ids=resource_map.get(s.id, []),
+            has_active_resource=has_active_map.get(s.id, False),
+        )
+        for s in services
+    ]
+
+
+def _raise_resource_http_error(error: ResourceServiceError) -> None:
+    raise HTTPException(
+        status_code=error.status_code,
+        detail=error.message,
+        headers={"X-Error-Code": error.code},
     )
 
 
@@ -175,25 +324,19 @@ def create_provider_application(
     db: Session = Depends(get_db),
 ):
     normalized_email = str(payload.email).strip().lower()
-    client_ip = _client_ip(request)
+    client_ip = get_client_ip(request)
+    email_key = hash_rate_limit_identifier(normalized_email)
 
-    try:
-        rate_limiter.check(
-            f"prov_otp_gen:ip:{client_ip}",
-            max_requests=settings.otp_generate_rate_limit * 2,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-        rate_limiter.check(
-            f"prov_otp_gen:email:{normalized_email}",
-            max_requests=settings.otp_generate_rate_limit,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-    except RateLimitExceeded as error:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(error),
-            headers={"Retry-After": str(error.retry_after_seconds)},
-        )
+    _check_rate_limit(
+        f"prov_otp_gen:ip:{client_ip}",
+        max_requests=settings.otp_generate_rate_limit * 2,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
+    _check_rate_limit(
+        f"prov_otp_gen:email:{email_key}",
+        max_requests=settings.otp_generate_rate_limit,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
 
     try:
         application, email_sent = submit_provider_application(
@@ -241,25 +384,19 @@ def verify_provider_email(
     db: Session = Depends(get_db),
 ):
     normalized_email = str(payload.email).strip().lower()
-    client_ip = _client_ip(request)
+    client_ip = get_client_ip(request)
+    email_key = hash_rate_limit_identifier(normalized_email)
 
-    try:
-        rate_limiter.check(
-            f"prov_otp_verify:ip:{client_ip}",
-            max_requests=settings.otp_verify_rate_limit * 2,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-        rate_limiter.check(
-            f"prov_otp_verify:email:{normalized_email}",
-            max_requests=settings.otp_verify_rate_limit,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-    except RateLimitExceeded as error:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(error),
-            headers={"Retry-After": str(error.retry_after_seconds)},
-        )
+    _check_rate_limit(
+        f"prov_otp_verify:ip:{client_ip}",
+        max_requests=settings.otp_verify_rate_limit * 2,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
+    _check_rate_limit(
+        f"prov_otp_verify:email:{email_key}",
+        max_requests=settings.otp_verify_rate_limit,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
 
     try:
         application = verify_provider_application_email(
@@ -290,25 +427,19 @@ def resend_provider_otp(
     db: Session = Depends(get_db),
 ):
     normalized_email = str(payload.email).strip().lower()
-    client_ip = _client_ip(request)
+    client_ip = get_client_ip(request)
+    email_key = hash_rate_limit_identifier(normalized_email)
 
-    try:
-        rate_limiter.check(
-            f"prov_otp_gen:ip:{client_ip}",
-            max_requests=settings.otp_generate_rate_limit * 2,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-        rate_limiter.check(
-            f"prov_otp_gen:email:{normalized_email}",
-            max_requests=settings.otp_generate_rate_limit,
-            window_seconds=settings.otp_rate_limit_window_seconds,
-        )
-    except RateLimitExceeded as error:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(error),
-            headers={"Retry-After": str(error.retry_after_seconds)},
-        )
+    _check_rate_limit(
+        f"prov_otp_gen:ip:{client_ip}",
+        max_requests=settings.otp_generate_rate_limit * 2,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
+    _check_rate_limit(
+        f"prov_otp_gen:email:{email_key}",
+        max_requests=settings.otp_generate_rate_limit,
+        window_seconds=settings.otp_rate_limit_window_seconds,
+    )
 
     try:
         resend_provider_verification_otp(db=db, email=normalized_email)
@@ -431,6 +562,284 @@ def get_my_provider_profile(
     return _serialize_vendor(provider)
 
 
+@router.patch("/me/profile", response_model=VendorProfileResponse)
+def update_my_provider_profile(
+    payload: ProviderProfileUpdate,
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    try:
+        provider = update_provider_timezone(
+            db,
+            user_id=current_user.id,
+            tz_name=payload.timezone,
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    return _serialize_vendor(provider)
+
+
+# -----------------------------------------
+# Provider Resource Management & Availability
+# -----------------------------------------
+
+@router.get("/me/resources", response_model=list[ProviderResourceResponse])
+def get_my_resources(
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    try:
+        resources, service_counts, day_counts = list_provider_resources(
+            db,
+            user_id=current_user.id,
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    return [
+        _serialize_resource(
+            res,
+            linked_service_count=service_counts.get(res.id, 0),
+            active_operating_days=day_counts.get(res.id, 0),
+        )
+        for res in resources
+    ]
+
+
+@router.post(
+    "/me/resources",
+    response_model=ProviderResourceResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_my_resource(
+    payload: ProviderResourceCreate,
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    try:
+        resource = create_provider_resource(
+            db,
+            user_id=current_user.id,
+            name=payload.name,
+            resource_type=payload.resource_type,
+            description=payload.description,
+            slot_interval_minutes=payload.slot_interval_minutes,
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    return _serialize_resource(resource)
+
+
+@router.get(
+    "/me/resources/{resource_id}",
+    response_model=ProviderResourceResponse,
+)
+def get_my_resource(
+    resource_id: UUID,
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    try:
+        resource, svc_count, day_count = get_provider_resource_detail(
+            db,
+            user_id=current_user.id,
+            resource_id=resource_id,
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    return _serialize_resource(
+        resource,
+        linked_service_count=svc_count,
+        active_operating_days=day_count,
+    )
+
+
+@router.patch(
+    "/me/resources/{resource_id}",
+    response_model=ProviderResourceResponse,
+)
+def edit_my_resource(
+    resource_id: UUID,
+    payload: ProviderResourceUpdate,
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    try:
+        resource, svc_count, day_count = update_provider_resource(
+            db,
+            user_id=current_user.id,
+            resource_id=resource_id,
+            updates=payload.model_dump(exclude_unset=True),
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    return _serialize_resource(
+        resource,
+        linked_service_count=svc_count,
+        active_operating_days=day_count,
+    )
+
+
+@router.get(
+    "/me/resources/{resource_id}/availability",
+    response_model=ResourceAvailabilityResponse,
+)
+def get_my_resource_availability(
+    resource_id: UUID,
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    try:
+        provider, resource, hours = get_resource_availability(
+            db,
+            user_id=current_user.id,
+            resource_id=resource_id,
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    return ResourceAvailabilityResponse(
+        resource_id=str(resource.id),
+        timezone=provider.timezone,
+        slot_interval_minutes=resource.slot_interval_minutes,
+        hours=[_serialize_operating_hour(row) for row in hours],
+    )
+
+
+@router.put(
+    "/me/resources/{resource_id}/availability",
+    response_model=ResourceAvailabilityResponse,
+)
+def save_my_resource_availability(
+    resource_id: UUID,
+    payload: ResourceAvailabilityUpdate,
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    try:
+        provider, resource, hours = replace_resource_availability(
+            db,
+            user_id=current_user.id,
+            resource_id=resource_id,
+            slot_interval_provided=("slot_interval_minutes" in payload.model_fields_set),
+            slot_interval_minutes=payload.slot_interval_minutes,
+            raw_hours=[row.model_dump() for row in payload.hours],
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    return ResourceAvailabilityResponse(
+        resource_id=str(resource.id),
+        timezone=provider.timezone,
+        slot_interval_minutes=resource.slot_interval_minutes,
+        hours=[_serialize_operating_hour(row) for row in hours],
+    )
+
+
+@router.get(
+    "/me/resources/{resource_id}/blackouts",
+    response_model=list[BlackoutDateResponse],
+)
+def get_my_resource_blackouts(
+    resource_id: UUID,
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    try:
+        rows = list_resource_blackouts(
+            db,
+            user_id=current_user.id,
+            resource_id=resource_id,
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    return [_serialize_blackout(row) for row in rows]
+
+
+@router.post(
+    "/me/resources/{resource_id}/blackouts",
+    response_model=BlackoutDateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_my_resource_blackout(
+    resource_id: UUID,
+    payload: BlackoutDateCreate,
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    try:
+        row = create_resource_blackout(
+            db,
+            user_id=current_user.id,
+            resource_id=resource_id,
+            blackout_start_local=payload.blackout_start_local,
+            blackout_end_local=payload.blackout_end_local,
+            start_fold=payload.start_fold,
+            end_fold=payload.end_fold,
+            reason=payload.reason,
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    return _serialize_blackout(row)
+
+
+@router.delete(
+    "/me/resources/{resource_id}/blackouts/{blackout_id}",
+    response_model=MessageResponse,
+)
+def remove_my_resource_blackout(
+    resource_id: UUID,
+    blackout_id: UUID,
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    try:
+        delete_resource_blackout(
+            db,
+            user_id=current_user.id,
+            resource_id=resource_id,
+            blackout_id=blackout_id,
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    return MessageResponse(message="Blackout period removed successfully")
+
+
+@router.get("/me/services", response_model=list[ServiceResponse])
+def get_my_services(
+    current_user: User = Depends(
+        require_roles(ROLE_SERVICE_PROVIDER, ROLE_SUPER_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+):
+    provider = get_provider_profile_by_user(db, current_user.id)
+    if provider is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No vendor profile linked to this account yet",
+            headers={"X-Error-Code": "provider_not_found"},
+        )
+    services = list_provider_services(db, provider.id)
+    return _serialize_services(db, services)
+
+
 @router.get("/me/saved", response_model=list[VendorProfileResponse])
 def get_saved_vendors(
     current_user: User = Depends(get_current_user),
@@ -462,15 +871,25 @@ def add_service(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Vendor profile not found for this account",
         )
-    service = create_service(
-        db=db,
-        provider=provider,
-        title=payload.title,
-        category=payload.category,
-        description=payload.description,
-        price=payload.price,
-    )
-    return _serialize_service(service)
+    try:
+        service = create_service(
+            db=db,
+            provider=provider,
+            title=payload.title,
+            category=payload.category,
+            description=payload.description,
+            price=payload.price,
+            duration_minutes=payload.duration_minutes,
+            resource_ids=payload.resource_ids,
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    except LookupError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
+    return _serialize_services(db, [service])[0]
 
 
 @router.patch("/services/{service_id}", response_model=ServiceResponse)
@@ -497,12 +916,20 @@ def edit_service(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can only modify your own services",
         )
-    updated = update_service(
-        db=db,
-        service=service,
-        updates=payload.model_dump(exclude_unset=True),
-    )
-    return _serialize_service(updated)
+    try:
+        updated = update_service(
+            db=db,
+            service=service,
+            updates=payload.model_dump(exclude_unset=True),
+        )
+    except ResourceServiceError as error:
+        _raise_resource_http_error(error)
+    except LookupError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
+    return _serialize_services(db, [updated])[0]
 
 
 @router.delete("/services/{service_id}", response_model=MessageResponse)
@@ -528,7 +955,13 @@ def remove_service(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can only delete your own services",
         )
-    delete_service(db=db, service=service)
+    try:
+        delete_service(db=db, service=service, actor_id=current_user.id)
+    except LookupError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
     return MessageResponse(message="Service deleted successfully")
 
 
@@ -584,17 +1017,76 @@ def get_vendor_detail(
     return _serialize_vendor(vendor, is_saved=is_saved)
 
 
-@router.get("/{provider_id}/services", response_model=list[ServiceResponse])
+@router.get("/{provider_id}/services", response_model=list[PublicServiceResponse])
 def get_vendor_services(
     provider_id: UUID,
     db: Session = Depends(get_db),
 ):
-    services = db.scalars(
-        select(Service)
-        .where(Service.provider_id == provider_id, Service.is_active.is_(True))
-        .order_by(Service.created_at.desc())
-    ).all()
-    return [_serialize_service(s) for s in services]
+    vendor = db.get(VendorProfile, provider_id)
+    if vendor is None or not vendor.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Vendor not found",
+        )
+    services = list(
+        db.scalars(
+            select(Service)
+            .where(
+                Service.provider_id == provider_id,
+                Service.is_active.is_(True),
+                Service.duration_minutes.is_not(None),
+                Service.duration_minutes > 0,
+            )
+            .order_by(Service.created_at.desc())
+        ).all()
+    )
+    if not services:
+        return []
+    _, has_active_map = get_service_resource_map(db, [s.id for s in services])
+    return [
+        PublicServiceResponse(
+            id=str(s.id),
+            provider_id=str(s.provider_id),
+            title=s.title,
+            category=s.category,
+            description=s.description,
+            price=float(s.price),
+            duration_minutes=int(s.duration_minutes),
+            is_bookable=True,
+            is_active=True,
+            created_at=_to_utc_datetime(s.created_at),
+            updated_at=_to_utc_datetime(s.updated_at),
+        )
+        for s in services
+        if has_active_map.get(s.id, False)
+    ]
+
+
+@router.get(
+    "/{provider_id}/services/{service_id}/slots",
+    response_model=ServiceSlotsResponse,
+)
+def get_service_available_slots(
+    provider_id: UUID,
+    service_id: UUID,
+    target_date: date = Query(..., alias="date"),
+    resource_id: UUID | None = Query(default=None, alias="resourceId"),
+    db: Session = Depends(get_db),
+):
+    try:
+        return get_available_slots_for_service(
+            db,
+            provider_id=provider_id,
+            service_id=service_id,
+            target_date=target_date,
+            resource_id=resource_id,
+        )
+    except BookingServiceError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=error.message,
+            headers={"X-Error-Code": error.code},
+        )
 
 
 @router.post("/{provider_id}/save", response_model=MessageResponse)

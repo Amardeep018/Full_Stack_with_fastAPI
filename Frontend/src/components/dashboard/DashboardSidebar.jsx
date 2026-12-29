@@ -14,8 +14,11 @@ import {
   ShieldCheck,
   Settings,
   Bell,
+  Layers,
   X,
 } from "lucide-react";
+
+import { buildNavigationForRoles } from "../../utils/navigation";
 
 const navigationByRole = {
   "End User": [
@@ -31,6 +34,7 @@ const navigationByRole = {
   "Service Provider": [
     { label: "Overview", path: "/dashboard", icon: LayoutDashboard },
     { label: "My Services", path: "/dashboard/services", icon: Store },
+    { label: "Resources", path: "/dashboard/resources", icon: Layers },
     { label: "Bookings", path: "/dashboard/bookings", icon: ClipboardList },
     { label: "Messages", path: "/dashboard/messages", icon: MessageCircle },
     { label: "Notifications", path: "/dashboard/notifications", icon: Bell },
@@ -59,11 +63,15 @@ const navigationByRole = {
 
 function DashboardSidebar({
   role = "End User",
+  roleKey,
+  roles,
   isOpen = true,
   onClose,
 }) {
-  const navigation =
-    navigationByRole[role] || navigationByRole["End User"];
+  const { items: navigation, displayLabels } = buildNavigationForRoles(
+    navigationByRole,
+    { role, roleKey, roles }
+  );
 
   return (
     <>
@@ -115,6 +123,11 @@ function DashboardSidebar({
           <p className="mt-2 text-sm font-semibold text-gray-800">
             {role}
           </p>
+          {displayLabels.length > 1 && (
+            <p className="mt-1 text-[11px] text-gray-500">
+              {displayLabels.join(" · ")}
+            </p>
+          )}
         </div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto px-4 py-5">

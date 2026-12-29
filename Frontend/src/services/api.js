@@ -117,4 +117,8 @@ export function extractApiError(error, fallback = "Something went wrong. Please 
   return fallback;
 }
 
+export function extractErrorCode(error) {
+  return error?.response?.headers?.["x-error-code"] || null;
+}
+
 export default api;

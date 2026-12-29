@@ -133,7 +133,10 @@ def verify_otp_challenge(
         stmt = stmt.where(OtpChallenge.user_id == user_id)
 
     challenge = db.scalar(
-        stmt.order_by(OtpChallenge.created_at.desc()).limit(1)
+        stmt.order_by(OtpChallenge.created_at.desc())
+        .limit(1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
     if challenge is None:

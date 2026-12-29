@@ -55,6 +55,8 @@ class VendorProfile(Base):
     service_category: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
     business_location: Mapped[str] = mapped_column(String(200), nullable=False)
     business_description: Mapped[str] = mapped_column(Text, nullable=False)
+    # Canonical IANA timezone (e.g. 'Asia/Kolkata'); nullable until configured
+    timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     rating_avg: Mapped[Decimal] = mapped_column(
         Numeric(3, 2),

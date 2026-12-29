@@ -87,54 +87,64 @@ def update_user_account(
     is_suspended: bool | None = None,
     roles: list[str] | None = None,
 ) -> AdminUserResponse:
-    actor_is_admin = ROLE_SUPER_ADMIN in actor_roles
-    target_roles = get_user_role_names(db, target_user.id)
-
-    if ROLE_SUPER_ADMIN in target_roles and not actor_is_admin:
-        raise PermissionError("Only a Super Admin can modify another Super Admin")
-
-    if roles is not None:
-        if not actor_is_admin:
-            raise PermissionError("Only a Super Admin can change user roles")
-        if not roles:
-            raise ValueError("A user must have at least one role")
-        valid_roles = list(
-            db.scalars(select(Role).where(Role.name.in_(roles))).all()
-        )
-        if len(valid_roles) != len(set(roles)):
-            raise ValueError("One or more specified roles do not exist")
-        db.execute(delete(user_roles).where(user_roles.c.user_id == target_user.id))
-        for role in valid_roles:
-            db.execute(
-                user_roles.insert().values(
-                    user_id=target_user.id,
-                    role_id=role.id,
-                )
-            )
-
-    if is_active is not None:
-        target_user.is_active = is_active
-    if is_verified is not None:
-        target_user.is_verified = is_verified
-    if is_suspended is not None:
-        if target_user.id == actor.id and is_suspended:
-            raise ValueError("You cannot suspend your own account")
-        target_user.is_suspended = is_suspended
-
     try:
+        # Lock target User row with fresh state before reading roles or mutating account
+        locked_user = db.scalar(
+            select(User)
+            .where(User.id == target_user.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if locked_user is None:
+            raise LookupError("User not found")
+
+        actor_is_admin = ROLE_SUPER_ADMIN in actor_roles
+        target_roles = get_user_role_names(db, locked_user.id)
+
+        if ROLE_SUPER_ADMIN in target_roles and not actor_is_admin:
+            raise PermissionError("Only a Super Admin can modify another Super Admin")
+
+        if roles is not None:
+            if not actor_is_admin:
+                raise PermissionError("Only a Super Admin can change user roles")
+            if not roles:
+                raise ValueError("A user must have at least one role")
+            valid_roles = list(
+                db.scalars(select(Role).where(Role.name.in_(roles))).all()
+            )
+            if len(valid_roles) != len(set(roles)):
+                raise ValueError("One or more specified roles do not exist")
+            db.execute(delete(user_roles).where(user_roles.c.user_id == locked_user.id))
+            for role in valid_roles:
+                db.execute(
+                    user_roles.insert().values(
+                        user_id=locked_user.id,
+                        role_id=role.id,
+                    )
+                )
+
+        if is_active is not None:
+            locked_user.is_active = is_active
+        if is_verified is not None:
+            locked_user.is_verified = is_verified
+        if is_suspended is not None:
+            if locked_user.id == actor.id and is_suspended:
+                raise ValueError("You cannot suspend your own account")
+            locked_user.is_suspended = is_suspended
+
         log_activity(
             db,
             action_type="user_moderated",
             title="User account updated",
-            description=f"Account settings updated for {target_user.email}.",
+            description=f"Account settings updated for {locked_user.email}.",
             actor_id=actor.id,
-            target_user_id=target_user.id,
+            target_user_id=locked_user.id,
             entity_type="user",
-            entity_id=target_user.id,
+            entity_id=locked_user.id,
         )
         db.commit()
-        db.refresh(target_user)
-        return serialize_admin_user(db, target_user)
+        db.refresh(locked_user)
+        return serialize_admin_user(db, locked_user)
     except Exception:
         db.rollback()
         raise
@@ -148,19 +158,24 @@ def update_reported_issue(
     status: str,
     resolution_notes: str | None = None,
 ) -> ReportedIssue:
-    issue = db.get(ReportedIssue, issue_id)
-    if issue is None:
-        raise LookupError("Reported issue not found")
-
-    issue.status = status
-    if resolution_notes is not None:
-        issue.resolution_notes = resolution_notes.strip()
-
-    if status in ("resolved", "dismissed"):
-        issue.resolved_by = actor_id
-        issue.resolved_at = datetime.now(timezone.utc)
-
     try:
+        issue = db.scalar(
+            select(ReportedIssue)
+            .where(ReportedIssue.id == issue_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if issue is None:
+            raise LookupError("Reported issue not found")
+
+        issue.status = status
+        if resolution_notes is not None:
+            issue.resolution_notes = resolution_notes.strip()
+
+        if status in ("resolved", "dismissed"):
+            issue.resolved_by = actor_id
+            issue.resolved_at = datetime.now(timezone.utc)
+
         create_notification(
             db,
             user_id=issue.reporter_id,
