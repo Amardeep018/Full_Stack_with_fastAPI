@@ -521,6 +521,8 @@ def create_service(
     price: Decimal,
     duration_minutes: int | None = None,
     resource_ids: list[UUID] | None = None,
+    actor_id: UUID | None = None,
+    is_super_admin: bool = False,
 ) -> Service:
     try:
         # Global lock order: vendor_profiles (FOR SHARE) -> provider_resources (FOR SHARE, id ASC) -> services
@@ -532,6 +534,9 @@ def create_service(
         )
         if locked_provider is None:
             raise LookupError("Vendor profile not found")
+
+        if actor_id is not None and not is_super_admin and locked_provider.user_id != actor_id:
+            raise PermissionError("You can only create services for your own provider profile")
 
         validated_ids: list[UUID] = []
         if resource_ids:
@@ -590,6 +595,8 @@ def update_service(
     *,
     service: Service,
     updates: dict,
+    actor_id: UUID | None = None,
+    is_super_admin: bool = False,
 ) -> Service:
     resource_ids_provided = "resource_ids" in updates
     requested_resource_ids = updates.pop("resource_ids", None)
@@ -597,18 +604,24 @@ def update_service(
     try:
         # Global lock order: vendor_profiles (FOR SHARE) -> provider_resources (FOR SHARE, id ASC)
         # -> services (FOR UPDATE) -> read/write service_resources
-        db.scalar(
+        locked_provider = db.scalar(
             select(VendorProfile)
             .where(VendorProfile.id == service.provider_id)
             .with_for_update(read=True)
             .execution_options(populate_existing=True)
         )
+        if not is_super_admin and actor_id is not None and (
+            locked_provider is None or locked_provider.user_id != actor_id
+        ):
+            raise PermissionError("You can only modify your own services")
+        if locked_provider is None:
+            raise LookupError("Vendor profile not found")
 
         locked_resources = None
         if resource_ids_provided:
             locked_resources = lock_provider_resources_for_service(
                 db,
-                provider_id=service.provider_id,
+                provider_id=locked_provider.id,
                 requested_resource_ids=requested_resource_ids or [],
             )
 
@@ -620,6 +633,8 @@ def update_service(
         )
         if locked_service is None:
             raise LookupError("Service not found")
+        if locked_service.provider_id != locked_provider.id:
+            raise PermissionError("Service ownership changed during update. Please retry.")
 
         if locked_resources is not None:
             # Read FRESH assignments AFTER holding services FOR UPDATE
@@ -669,6 +684,7 @@ def delete_service(
     *,
     service: Service,
     actor_id: UUID | None = None,
+    is_super_admin: bool = False,
 ) -> None:
     try:
         # Global lock order: vendor_profiles (FOR SHARE) -> services (FOR UPDATE)
@@ -678,6 +694,13 @@ def delete_service(
             .with_for_update(read=True)
             .execution_options(populate_existing=True)
         )
+        if not is_super_admin and actor_id is not None and (
+            locked_provider is None or locked_provider.user_id != actor_id
+        ):
+            raise PermissionError("You can only delete your own services")
+        if locked_provider is None:
+            raise LookupError("Vendor profile not found")
+
         locked_service = db.scalar(
             select(Service)
             .where(Service.id == service.id)
@@ -686,6 +709,8 @@ def delete_service(
         )
         if locked_service is None:
             raise LookupError("Service not found")
+        if locked_service.provider_id != locked_provider.id:
+            raise PermissionError("Service ownership changed during delete. Please retry.")
 
         service_id = locked_service.id
         service_title = locked_service.title

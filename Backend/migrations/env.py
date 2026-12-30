@@ -1,5 +1,6 @@
 
 from logging.config import fileConfig
+import os
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
@@ -18,12 +19,27 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
+# Explicit isolated test migration mode: NEVER falls back to settings.database_url
+_x_args = context.get_x_argument(as_dictionary=True)
+_is_test_target = (
+    _x_args.get("target") == "test"
+    or os.getenv("ALEMBIC_TARGET", "").strip().lower() == "test"
+)
 
-# Load database URL from .env
+if _is_test_target:
+    from tests.db_guard import (
+        validate_test_database_url,
+        verify_connected_test_database,
+    )
+
+    _resolved_url = validate_test_database_url(os.getenv("TEST_DATABASE_URL"))
+else:
+    _resolved_url = settings.database_url
+
 # Escape percentage signs for ConfigParser
 config.set_main_option(
     "sqlalchemy.url",
-    settings.database_url.replace("%", "%%"),
+    _resolved_url.replace("%", "%%"),
 )
 
 
@@ -60,6 +76,9 @@ def run_migrations_online() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
+
+    if _is_test_target:
+        verify_connected_test_database(connectable)
 
     with connectable.connect() as connection:
         context.configure(

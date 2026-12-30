@@ -41,6 +41,9 @@ function formatInr(value) {
 function BookingsPage() {
   const { user } = useAuth();
   const [bookings, setBookings] = useState([]);
+  const [totalBookings, setTotalBookings] = useState(0);
+  const [pageOffset, setPageOffset] = useState(0);
+  const pageSize = 20;
   const [providerTimezones, setProviderTimezones] = useState({});
   const [statusFilter, setStatusFilter] = useState("all");
   const [viewMode, setViewMode] = useState(null);
@@ -76,27 +79,34 @@ function BookingsPage() {
     setLoading(true);
     setLoadError("");
     try {
-      const data = await getBookings(statusFilter);
-      setBookings(Array.isArray(data) ? data : []);
+      const page = await getBookings(statusFilter, {
+        limit: pageSize,
+        offset: pageOffset,
+      });
+      setBookings(Array.isArray(page?.items) ? page.items : []);
+      setTotalBookings(Number(page?.total) || 0);
     } catch (error) {
       setBookings([]);
+      setTotalBookings(0);
       setLoadError(extractApiError(error, "Could not load bookings."));
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, [statusFilter, pageOffset]);
 
   useEffect(() => {
     let active = true;
-    getBookings(statusFilter)
-      .then((data) => {
+    getBookings(statusFilter, { limit: pageSize, offset: pageOffset })
+      .then((page) => {
         if (!active) return;
-        setBookings(Array.isArray(data) ? data : []);
+        setBookings(Array.isArray(page?.items) ? page.items : []);
+        setTotalBookings(Number(page?.total) || 0);
         setLoadError("");
       })
       .catch((error) => {
         if (!active) return;
         setBookings([]);
+        setTotalBookings(0);
         setLoadError(extractApiError(error, "Could not load bookings."));
       })
       .finally(() => {
@@ -105,7 +115,7 @@ function BookingsPage() {
     return () => {
       active = false;
     };
-  }, [statusFilter]);
+  }, [statusFilter, pageOffset]);
 
   useEffect(() => {
     const missingProviderIds = [
@@ -399,7 +409,10 @@ function BookingsPage() {
             <button
               key={tab.key}
               type="button"
-              onClick={() => setStatusFilter(tab.key)}
+              onClick={() => {
+                setStatusFilter(tab.key);
+                setPageOffset(0);
+              }}
               className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
                 statusFilter === tab.key
                   ? "bg-gray-900 text-white"
@@ -568,6 +581,34 @@ function BookingsPage() {
               </article>
             );
           })}
+        </div>
+      )}
+
+      {!loading && totalBookings > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 text-xs text-gray-600">
+          <span>
+            Showing {Math.min(pageOffset + 1, totalBookings)}–
+            {Math.min(pageOffset + bookings.length, totalBookings)} of{" "}
+            {totalBookings} booking{totalBookings === 1 ? "" : "s"}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={pageOffset === 0}
+              onClick={() => setPageOffset((prev) => Math.max(prev - pageSize, 0))}
+              className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              disabled={pageOffset + pageSize >= totalBookings}
+              onClick={() => setPageOffset((prev) => prev + pageSize)}
+              className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Next
+            </button>
+          </div>
         </div>
       )}
 

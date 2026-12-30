@@ -65,6 +65,13 @@ class BookingResponse(BaseModel):
     updated_at: datetime
 
 
+class PaginatedBookingsResponse(BaseModel):
+    items: list[BookingResponse]
+    total: int
+    limit: int
+    offset: int
+
+
 class SlotOptionResponse(BaseModel):
     slot_start: str
     slot_end: str

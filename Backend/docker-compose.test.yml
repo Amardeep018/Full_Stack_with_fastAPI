@@ -1,0 +1,46 @@
+name: wsegvp-test
+
+services:
+  postgres-test:
+    image: postgres:18-alpine
+    container_name: wsegvp-postgres-test
+    environment:
+      POSTGRES_DB: ${TEST_POSTGRES_DB:-wsegvp_test}
+      POSTGRES_USER: ${TEST_POSTGRES_USER:-wsegvp_test_app}
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:?TEST_POSTGRES_PASSWORD must be set}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - wsegvp_test_pgdata:/var/lib/postgresql
+    networks:
+      - wsegvp_test_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${TEST_POSTGRES_USER:-wsegvp_test_app} -d ${TEST_POSTGRES_DB:-wsegvp_test}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  redis-test:
+    image: redis:7-alpine
+    container_name: wsegvp-redis-test
+    ports:
+      - "127.0.0.1:56379:6379"
+    networks:
+      - wsegvp_test_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  wsegvp_test_pgdata:
+    name: wsegvp_test_pgdata
+
+networks:
+  wsegvp_test_net:
+    name: wsegvp_test_net
+    driver: bridge

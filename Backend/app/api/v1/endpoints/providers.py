@@ -871,6 +871,7 @@ def add_service(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Vendor profile not found for this account",
         )
+    roles = get_user_role_names(db, current_user.id)
     try:
         service = create_service(
             db=db,
@@ -881,9 +882,16 @@ def add_service(
             price=payload.price,
             duration_minutes=payload.duration_minutes,
             resource_ids=payload.resource_ids,
+            actor_id=current_user.id,
+            is_super_admin=(ROLE_SUPER_ADMIN in roles),
         )
     except ResourceServiceError as error:
         _raise_resource_http_error(error)
+    except PermissionError as error:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(error),
+        )
     except LookupError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -908,22 +916,21 @@ def edit_service(
             detail="Service not found",
         )
     roles = get_user_role_names(db, current_user.id)
-    provider = db.get(VendorProfile, service.provider_id)
-    if ROLE_SUPER_ADMIN not in roles and (
-        provider is None or provider.user_id != current_user.id
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only modify your own services",
-        )
     try:
         updated = update_service(
             db=db,
             service=service,
             updates=payload.model_dump(exclude_unset=True),
+            actor_id=current_user.id,
+            is_super_admin=(ROLE_SUPER_ADMIN in roles),
         )
     except ResourceServiceError as error:
         _raise_resource_http_error(error)
+    except PermissionError as error:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(error),
+        )
     except LookupError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -947,16 +954,18 @@ def remove_service(
             detail="Service not found",
         )
     roles = get_user_role_names(db, current_user.id)
-    provider = db.get(VendorProfile, service.provider_id)
-    if ROLE_SUPER_ADMIN not in roles and (
-        provider is None or provider.user_id != current_user.id
-    ):
+    try:
+        delete_service(
+            db=db,
+            service=service,
+            actor_id=current_user.id,
+            is_super_admin=(ROLE_SUPER_ADMIN in roles),
+        )
+    except PermissionError as error:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only delete your own services",
+            detail=str(error),
         )
-    try:
-        delete_service(db=db, service=service, actor_id=current_user.id)
     except LookupError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

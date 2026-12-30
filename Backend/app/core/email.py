@@ -4,6 +4,7 @@ import logging
 import smtplib
 
 from app.core.config import settings
+from app.core.security import mask_email
 
 logger = logging.getLogger("wsegvp.email")
 
@@ -13,25 +14,33 @@ def send_email(
     subject: str,
     body_text: str,
     body_html: str | None = None,
+    *,
+    event_type: str = "generic",
+    correlation_id: str | None = None,
 ) -> bool:
     """
     Send a plain-text (and optional HTML) email via SMTP when configured.
-    Never exposes OTPs in production logs or responses.
+    Never logs OTP codes, password-reset URLs/tokens, email bodies, raw
+    recipient addresses, or SMTP credentials in any environment.
     """
+    recipient_masked = mask_email(to_email)
+
     if not settings.smtp_host or not settings.smtp_from_email:
         if settings.is_production:
             logger.error(
-                "SMTP is not configured in production; email to %s was not sent.",
-                to_email,
+                "Email delivery skipped (event=%s, status=unconfigured_prod, provider=smtp, recipient=%s, correlation_id=%s).",
+                event_type,
+                recipient_masked,
+                correlation_id,
             )
             return False
 
-        # Safe local development fallback when neither SMTP nor Mailpit is running
+        # Safe local development fallback: never emit body, OTP, or reset tokens to logs
         logger.warning(
-            "SMTP not configured (dev mode only). Email for %s | Subject: %s\n%s",
-            to_email,
-            subject,
-            body_text,
+            "Email delivery skipped (event=%s, status=unconfigured_dev, provider=smtp, recipient=%s, correlation_id=%s).",
+            event_type,
+            recipient_masked,
+            correlation_id,
         )
         return True
 
@@ -50,9 +59,21 @@ def send_email(
             if settings.smtp_username and settings.smtp_password:
                 server.login(settings.smtp_username, settings.smtp_password)
             server.send_message(message)
+        logger.info(
+            "Email delivered (event=%s, status=sent, provider=smtp, recipient=%s, correlation_id=%s).",
+            event_type,
+            recipient_masked,
+            correlation_id,
+        )
         return True
-    except Exception:
-        logger.exception("Failed to send email to %s", to_email)
+    except Exception as exc:
+        logger.error(
+            "Email delivery failed (event=%s, status=failed, provider=smtp, recipient=%s, error_type=%s, correlation_id=%s).",
+            event_type,
+            recipient_masked,
+            type(exc).__name__,
+            correlation_id,
+        )
         return False
 
 
@@ -98,6 +119,7 @@ def send_registration_otp_email(
         subject=subject,
         body_text=body_text,
         body_html=body_html,
+        event_type="registration_otp",
     )
 
 
@@ -131,6 +153,7 @@ def send_welcome_email(to_email: str, first_name: str) -> bool:
         subject=subject,
         body_text=body_text,
         body_html=body_html,
+        event_type="welcome",
     )
 
 
@@ -179,6 +202,7 @@ def send_provider_otp_email(
         subject=subject,
         body_text=body_text,
         body_html=body_html,
+        event_type="provider_otp",
     )
 
 
@@ -214,6 +238,7 @@ def send_provider_application_verified_email(
         subject=subject,
         body_text=body_text,
         body_html=body_html,
+        event_type="provider_application_verified",
     )
 
 
@@ -231,4 +256,9 @@ def send_password_reset_email(to_email: str, first_name: str, reset_token: str) 
         "If you did not request a password reset, you can safely ignore this email.\n\n"
         "— WSEGVP Team"
     )
-    return send_email(to_email=to_email, subject=subject, body_text=body_text)
+    return send_email(
+        to_email=to_email,
+        subject=subject,
+        body_text=body_text,
+        event_type="password_reset",
+    )

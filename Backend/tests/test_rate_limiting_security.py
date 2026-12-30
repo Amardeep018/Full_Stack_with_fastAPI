@@ -415,6 +415,7 @@ def test_login_rate_limits_ip_and_email_and_hides_raw_email(isolated_client, mon
 
 def test_login_production_redis_unavailable_returns_503(isolated_client, monkeypatch):
     monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "rate_limit_key_pepper", "test-rl-pepper-" + "p" * 24)
     monkeypatch.setattr(settings, "redis_url", None)
 
     res = isolated_client.post(

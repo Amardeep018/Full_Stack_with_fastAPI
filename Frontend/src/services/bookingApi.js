@@ -73,10 +73,24 @@ export async function createBooking(payload, idempotencyKey) {
   };
 }
 
-export async function getBookings(statusFilter = null) {
-  const params = statusFilter && statusFilter !== "all" ? { status: statusFilter } : {};
+export async function getBookings(
+  statusFilter = null,
+  { limit = 20, offset = 0 } = {}
+) {
+  const params = { limit, offset };
+  if (statusFilter && statusFilter !== "all") {
+    params.status = statusFilter;
+  }
   const { data } = await api.get("/bookings", { params });
-  return data;
+  if (Array.isArray(data)) {
+    return { items: data, total: data.length, limit: data.length || limit, offset: 0 };
+  }
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    total: Number.isFinite(Number(data?.total)) ? Number(data.total) : 0,
+    limit: Number.isFinite(Number(data?.limit)) ? Number(data.limit) : limit,
+    offset: Number.isFinite(Number(data?.offset)) ? Number(data.offset) : offset,
+  };
 }
 
 export async function updateBookingStatus(

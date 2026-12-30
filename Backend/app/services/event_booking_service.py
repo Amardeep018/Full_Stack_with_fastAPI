@@ -159,7 +159,9 @@ def list_bookings_for_user(
     user: User,
     roles: list[str],
     status_filter: str | None = None,
-) -> list[Booking]:
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[Booking], int]:
     stmt = select(Booking)
     is_staff = any(r in (ROLE_MODERATOR, ROLE_SUPER_ADMIN) for r in roles)
 
@@ -177,7 +179,15 @@ def list_bookings_for_user(
     if status_filter:
         stmt = stmt.where(Booking.status == status_filter)
 
-    return list(db.scalars(stmt.order_by(Booking.created_at.desc())).all())
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    items = list(
+        db.scalars(
+            stmt.order_by(Booking.created_at.desc(), Booking.id.desc())
+            .offset(offset)
+            .limit(limit)
+        ).all()
+    )
+    return items, total
 
 
 def update_booking_status(

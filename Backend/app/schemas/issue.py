@@ -46,3 +46,10 @@ class ReportedIssueResponse(BaseModel):
     resolved_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class PaginatedReportedIssuesResponse(BaseModel):
+    items: list[ReportedIssueResponse]
+    total: int
+    limit: int
+    offset: int
